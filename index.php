@@ -52,6 +52,17 @@ try {
             case 'ping':
                 $storage = host_storage_root();
                 $ephemeral = host_storage_is_ephemeral();
+                $envStorage = host_env('CMS_HOST_STORAGE');
+                $envPath = $envStorage !== '' ? $envStorage : host_env('STORAGE_PATH');
+                $envDirOk = false;
+                $envWritable = false;
+                if ($envPath !== '') {
+                    if (!is_dir($envPath)) {
+                        @mkdir($envPath, 0775, true);
+                    }
+                    $envDirOk = is_dir($envPath);
+                    $envWritable = $envDirOk && is_writable($envPath);
+                }
                 host_json(200, [
                     'ok' => true,
                     'service' => 'cms-host-api',
@@ -61,8 +72,20 @@ try {
                     'storage_path' => $storage,
                     'storage_writable' => is_dir($storage) && is_writable($storage),
                     'storage_ephemeral' => $ephemeral,
+                    'cms_host_storage_env' => $envPath !== '' ? $envPath : null,
+                    'cms_host_storage_dir_ok' => $envPath !== '' ? $envDirOk : null,
+                    'cms_host_storage_writable' => $envPath !== '' ? $envWritable : null,
+                    'features' => ['upload_chunk' => true, 'video_file_url' => true],
                     'storage_warning' => $ephemeral
-                        ? 'Queue đang lưu /tmp — redeploy có thể mất bundle. Đặt CMS_HOST_STORAGE trỏ volume persistent.'
+                        ? (
+                            $envPath === ''
+                                ? 'Queue đang lưu /tmp — chưa thấy CMS_HOST_STORAGE trong runtime. Kiểm tra biến env + Redeploy.'
+                                : (
+                                    !$envWritable
+                                        ? 'Có CMS_HOST_STORAGE=' . $envPath . ' nhưng không ghi được (thiếu mount volume). Gắn volume vào đúng path rồi Redeploy.'
+                                        : 'Queue đang lưu /tmp — kiểm tra lại mount/volume.'
+                                )
+                        )
                         : null,
                     'api_key_configured' => host_expected_api_key() !== '' && host_expected_api_key() !== 'doi-thanh-chuoi-bi-mat',
                 ]);

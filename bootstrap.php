@@ -10,6 +10,22 @@ define('HOST_API_ROOT', __DIR__);
 
 date_default_timezone_set('Asia/Ho_Chi_Minh');
 
+/** Đọc biến môi trường (getenv + $_SERVER + $_ENV). */
+function host_env(string $name): string
+{
+    $v = getenv($name);
+    if (is_string($v) && trim($v) !== '') {
+        return trim($v);
+    }
+    if (isset($_SERVER[$name]) && is_string($_SERVER[$name]) && trim($_SERVER[$name]) !== '') {
+        return trim($_SERVER[$name]);
+    }
+    if (isset($_ENV[$name]) && is_string($_ENV[$name]) && trim($_ENV[$name]) !== '') {
+        return trim($_ENV[$name]);
+    }
+    return '';
+}
+
 /**
  * @return array<string,mixed>
  */
@@ -46,7 +62,11 @@ function host_storage_root(): string
     $cfg = host_config();
     $candidates = [];
 
-    $env = trim((string) (getenv('CMS_HOST_STORAGE') ?: getenv('STORAGE_PATH') ?: ''));
+    // Vibe/Docker đôi khi không đổ env vào getenv() — đọc thêm $_SERVER / $_ENV
+    $env = host_env('CMS_HOST_STORAGE');
+    if ($env === '') {
+        $env = host_env('STORAGE_PATH');
+    }
     if ($env !== '') {
         $candidates[] = $env;
     }
