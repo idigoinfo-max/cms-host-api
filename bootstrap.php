@@ -352,21 +352,70 @@ function host_media_ref_for_publish(string $id, ?array $media, string $token): ?
     }
     $svg = !empty($media['svg']) && is_string($media['svg']) ? $media['svg'] : null;
     $png = !empty($media['png']) && is_string($media['png']) ? $media['png'] : null;
+    $file = !empty($media['file']) && is_string($media['file']) ? $media['file'] : null;
+    $cover = !empty($media['cover']) && is_string($media['cover']) ? $media['cover'] : null;
+    if ($cover === null && ($media['type'] ?? '') === 'video' && $png !== null) {
+        $cover = $png;
+    }
 
-    // Fallback export flatten: media/png_01.png
-    if ($png === null && $svg === null) {
+    if ($png === null && $svg === null && $file === null && $cover === null) {
         return null;
     }
 
-    // Nếu path gốc thiếu trên disk, thử map export media/*
     $pngResolved = $png !== null ? host_pick_existing_media($id, $png) : null;
     $svgResolved = $svg !== null ? host_pick_existing_media($id, $svg) : null;
+    $fileResolved = $file !== null ? host_pick_existing_media($id, $file) : null;
+    $coverResolved = $cover !== null ? host_pick_existing_media($id, $cover) : null;
+    $isVideo = ($media['type'] ?? '') === 'video';
+
+    // Video Reel: ưu tiên file MP4; png/cover = ảnh bìa
+    if ($isVideo && $fileResolved !== null) {
+        $coverPath = $coverResolved ?? $pngResolved;
+        return [
+            'type' => 'video',
+            'file' => $file,
+            'mime' => $media['mime'] ?? null,
+            'svg' => null,
+            'png' => $coverPath,
+            'cover' => $coverPath,
+            'preferred' => 'file',
+            'preferred_path' => $fileResolved,
+            'url' => host_media_public_url($id, $fileResolved, $token),
+            'url_relative' => 'media.php?id=' . rawurlencode($id) . '&f=' . rawurlencode($fileResolved),
+            'png_url' => $coverPath !== null ? host_media_public_url($id, $coverPath, $token) : null,
+            'cover_url' => $coverPath !== null ? host_media_public_url($id, $coverPath, $token) : null,
+            'svg_url' => null,
+            'file_url' => host_media_public_url($id, $fileResolved, $token),
+            'needs_png_convert' => false,
+        ];
+    }
+
+    // Ảnh/video bài viết: ưu tiên file flatten trong ZIP
+    if ($fileResolved !== null && $pngResolved === null && $svgResolved === null) {
+        return [
+            'type' => $media['type'] ?? 'image',
+            'file' => $file,
+            'mime' => $media['mime'] ?? null,
+            'svg' => null,
+            'png' => $isVideo ? null : $fileResolved,
+            'preferred' => $isVideo ? 'file' : 'png',
+            'preferred_path' => $fileResolved,
+            'url' => host_media_public_url($id, $fileResolved, $token),
+            'url_relative' => 'media.php?id=' . rawurlencode($id) . '&f=' . rawurlencode($fileResolved),
+            'png_url' => $isVideo ? null : host_media_public_url($id, $fileResolved, $token),
+            'svg_url' => null,
+            'file_url' => host_media_public_url($id, $fileResolved, $token),
+            'needs_png_convert' => false,
+        ];
+    }
 
     if ($pngResolved === null && $svgResolved === null) {
-        // Vẫn trả metadata; needs_png_convert nếu chỉ có svg
-        $preferred = $png ?? $svg;
-        $preferredKind = $png !== null ? 'png' : 'svg';
+        $preferred = $png ?? $svg ?? $file;
+        $preferredKind = $png !== null ? 'png' : ($svg !== null ? 'svg' : 'file');
         return [
+            'type' => $media['type'] ?? 'image',
+            'file' => $file,
+            'mime' => $media['mime'] ?? null,
             'svg' => $svg,
             'png' => $png,
             'preferred' => $preferredKind,
@@ -375,6 +424,7 @@ function host_media_ref_for_publish(string $id, ?array $media, string $token): ?
             'url_relative' => 'media.php?id=' . rawurlencode($id) . '&f=' . rawurlencode((string) $preferred),
             'png_url' => $png !== null ? host_media_public_url($id, $png, $token) : null,
             'svg_url' => $svg !== null ? host_media_public_url($id, $svg, $token) : null,
+            'file_url' => $file !== null ? host_media_public_url($id, $file, $token) : null,
             'needs_png_convert' => $png === null && $svg !== null,
         ];
     }
@@ -383,6 +433,9 @@ function host_media_ref_for_publish(string $id, ?array $media, string $token): ?
     $preferredKind = $pngResolved !== null ? 'png' : 'svg';
 
     return [
+        'type' => $media['type'] ?? 'image',
+        'file' => $file,
+        'mime' => $media['mime'] ?? null,
         'svg' => $svg,
         'png' => $png,
         'preferred' => $preferredKind,
@@ -391,6 +444,7 @@ function host_media_ref_for_publish(string $id, ?array $media, string $token): ?
         'url_relative' => 'media.php?id=' . rawurlencode($id) . '&f=' . rawurlencode((string) $preferredPath),
         'png_url' => $pngResolved !== null ? host_media_public_url($id, $pngResolved, $token) : null,
         'svg_url' => $svgResolved !== null ? host_media_public_url($id, $svgResolved, $token) : null,
+        'file_url' => $fileResolved !== null ? host_media_public_url($id, $fileResolved, $token) : null,
         'needs_png_convert' => $pngResolved === null && $svgResolved !== null,
     ];
 }
@@ -504,9 +558,7 @@ function host_queue_list(bool $dueOnly, int $limit): array
             'uu_tien' => (int) ($manifest['uu_tien'] ?? 0),
             'loai_bai' => (string) ($manifest['loai_bai'] ?? ''),
         ];
-        if (count($out) >= $limit) {
-            break;
-        }
+        // Không break sớm theo scandir — phải sort uu_tien/lich_dang rồi mới cắt limit
     }
     usort($out, static function ($a, $b) {
         $ua = (int) ($a['uu_tien'] ?? 0);
@@ -516,7 +568,7 @@ function host_queue_list(bool $dueOnly, int $limit): array
         }
         return strcmp((string) ($a['lich_dang'] ?? ''), (string) ($b['lich_dang'] ?? ''));
     });
-    return array_slice($out, 0, $limit);
+    return array_slice($out, 0, max(0, $limit));
 }
 
 function host_rrmdir(string $dir): void

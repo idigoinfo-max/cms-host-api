@@ -66,6 +66,10 @@ $types = [
     'gif' => 'image/gif',
     'webp' => 'image/webp',
     'svg' => 'image/svg+xml',
+    'mp4' => 'video/mp4',
+    'webm' => 'video/webm',
+    'mov' => 'video/quicktime',
+    'm4v' => 'video/x-m4v',
     'json' => 'application/json',
     'txt' => 'text/plain; charset=utf-8',
 ];

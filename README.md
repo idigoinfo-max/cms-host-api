@@ -92,6 +92,7 @@ Auth: `X-Api-Key: <key>` hoặc `Authorization: Bearer <key>` (tránh `?key=` tr
 | GET | `get&id=` | Manifest + `publish` (URL media trên host) |
 | GET | `bundle&id=` | Chỉ `{ ok, publish }` |
 | POST | `upload` | Multipart zip / JSON `zip_base64` / `manifest`+`files` |
+| POST | `upload_chunk` | Chia ZIP nhỏ (`id`,`index`,`total`,`chunk`) — vượt nginx ~1MB |
 | POST | `mark_dang_dang` | Claim đang đăng |
 | POST | `mark_da_dang` | Xong → **xóa** `data/queue/{id}` + ghi log |
 | POST | `mark_loi` | Giữ bundle, `trang_thai=loi` |

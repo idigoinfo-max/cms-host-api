@@ -9,6 +9,7 @@ declare(strict_types=1);
  * GET  ?action=get&id=...
  * GET  ?action=bundle&id=...
  * POST ?action=upload          — multipart zip | JSON zip_base64
+ * POST ?action=upload_chunk    — chia nhỏ ZIP (vượt nginx ~1MB): id,index,total,chunk
  * POST ?action=mark_dang_dang
  * POST ?action=mark_da_dang    — đánh dấu xong rồi XÓA data/queue/{id}
  * POST ?action=mark_loi
@@ -103,7 +104,7 @@ try {
                 host_json(400, [
                     'ok' => false,
                     'error' => 'action không hợp lệ',
-                    'hint' => 'ping | queue | get | bundle | upload | mark_dang_dang | mark_da_dang | mark_loi | mark_cho_dang',
+                    'hint' => 'ping | queue | get | bundle | upload | upload_chunk | mark_dang_dang | mark_da_dang | mark_loi | mark_cho_dang',
                 ]);
         }
     }
@@ -118,6 +119,26 @@ try {
                 'files' => $result['files'],
                 'queue_path' => 'data/queue/' . $result['id'],
                 'message' => 'Đã lưu bundle lên host queue.',
+            ]);
+        }
+        if ($action === 'upload_chunk') {
+            $result = host_handle_upload_chunk();
+            host_append_log(
+                host_now_iso() . "\tupload_chunk\t" . $result['id']
+                . "\tpart=" . $result['index'] . '/' . $result['total']
+                . "\tdone=" . ($result['complete'] ? '1' : '0')
+            );
+            host_json(200, [
+                'ok' => true,
+                'id' => $result['id'],
+                'index' => $result['index'],
+                'total' => $result['total'],
+                'received' => $result['received'],
+                'complete' => $result['complete'],
+                'files' => $result['files'],
+                'message' => $result['complete']
+                    ? 'Đã ghép ZIP và lưu bundle lên host queue.'
+                    : 'Đã nhận chunk ' . ($result['index'] + 1) . '/' . $result['total'] . '.',
             ]);
         }
 
@@ -148,7 +169,22 @@ try {
                 host_json(200, ['ok' => true, 'trang_thai' => 'dang_dang', 'id' => $id]);
 
             case 'mark_da_dang':
-                $fbPostId = !empty($body['fb_post_id']) ? (string) $body['fb_post_id'] : null;
+                $fbPostId = !empty($body['fb_post_id']) ? trim((string) $body['fb_post_id']) : '';
+                if ($fbPostId === '' || $fbPostId === 'null' || $fbPostId === 'timer-auto') {
+                    $manifest['trang_thai'] = 'cho_dang';
+                    $manifest['loi_message'] = 'Từ chối mark_da_dang vì không có fb_post_id. Giữ bundle để đăng lại.';
+                    $manifest['loi_at'] = host_now_iso();
+                    unset($manifest['fb_post_id']);
+                    host_save_manifest($manifest);
+                    host_append_log(host_now_iso() . "\tmark_da_dang_rejected\t" . $id . "\tno_fb_post_id");
+                    host_json(200, [
+                        'ok' => false,
+                        'trang_thai' => 'cho_dang',
+                        'id' => $id,
+                        'deleted_from_host' => false,
+                        'error' => 'Không xóa bài: thiếu fb_post_id. Bundle vẫn chờ đăng.',
+                    ]);
+                }
                 $fbComments = !empty($body['fb_comment_ids']) && is_array($body['fb_comment_ids'])
                     ? array_values($body['fb_comment_ids'])
                     : null;
@@ -306,4 +342,110 @@ function host_handle_upload(): array
     throw new InvalidArgumentException(
         'Upload cần multipart field bundle|zip|file, hoặc JSON zip_base64, hoặc JSON manifest+files.'
     );
+}
+
+/**
+ * Upload ZIP chia nhỏ (mỗi chunk < ~900KB) để vượt nginx client_max_body_size ~1MB.
+ *
+ * Multipart fields:
+ * - id (post id)
+ * - index (0-based)
+ * - total
+ * - chunk (binary part)  — hoặc field "file"
+ *
+ * @return array{id:string,index:int,total:int,received:int,complete:bool,files:int}
+ */
+function host_handle_upload_chunk(): array
+{
+    $id = trim((string) ($_POST['id'] ?? $_GET['id'] ?? ''));
+    if (!host_is_valid_id($id)) {
+        throw new InvalidArgumentException('ID bài không hợp lệ.');
+    }
+    $index = (int) ($_POST['index'] ?? -1);
+    $total = (int) ($_POST['total'] ?? 0);
+    if ($total < 1 || $total > 64 || $index < 0 || $index >= $total) {
+        throw new InvalidArgumentException('index/total chunk không hợp lệ.');
+    }
+
+    $fileKey = null;
+    foreach (['chunk', 'file', 'part'] as $k) {
+        if (isset($_FILES[$k]) && is_array($_FILES[$k]) && (int) ($_FILES[$k]['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK) {
+            $fileKey = $k;
+            break;
+        }
+    }
+    if ($fileKey === null) {
+        throw new InvalidArgumentException('Thiếu file chunk (field chunk|file|part).');
+    }
+    $tmp = (string) ($_FILES[$fileKey]['tmp_name'] ?? '');
+    if ($tmp === '' || !is_file($tmp)) {
+        throw new RuntimeException('Chunk rỗng.');
+    }
+    $chunkSize = (int) filesize($tmp);
+    if ($chunkSize <= 0 || $chunkSize > 950 * 1024) {
+        throw new InvalidArgumentException('Mỗi chunk phải 1..950KB (nginx ~1MB).');
+    }
+
+    $chunkRoot = host_storage_root() . DIRECTORY_SEPARATOR . '_chunks' . DIRECTORY_SEPARATOR . $id;
+    host_ensure_dir($chunkRoot);
+    $partPath = $chunkRoot . DIRECTORY_SEPARATOR . sprintf('%03d.part', $index);
+    if (!@copy($tmp, $partPath)) {
+        throw new RuntimeException('Không ghi được chunk lên storage.');
+    }
+    file_put_contents($chunkRoot . DIRECTORY_SEPARATOR . 'meta.json', json_encode([
+        'id' => $id,
+        'total' => $total,
+        'updated_at' => host_now_iso(),
+    ], JSON_UNESCAPED_UNICODE));
+
+    $received = 0;
+    for ($i = 0; $i < $total; $i++) {
+        if (is_file($chunkRoot . DIRECTORY_SEPARATOR . sprintf('%03d.part', $i))) {
+            $received++;
+        }
+    }
+
+    if ($received < $total) {
+        return [
+            'id' => $id,
+            'index' => $index,
+            'total' => $total,
+            'received' => $received,
+            'complete' => false,
+            'files' => 0,
+        ];
+    }
+
+    $assembled = $chunkRoot . DIRECTORY_SEPARATOR . 'assembled.zip';
+    $out = fopen($assembled, 'wb');
+    if ($out === false) {
+        throw new RuntimeException('Không tạo được assembled.zip');
+    }
+    try {
+        for ($i = 0; $i < $total; $i++) {
+            $part = $chunkRoot . DIRECTORY_SEPARATOR . sprintf('%03d.part', $i);
+            $bin = file_get_contents($part);
+            if ($bin === false || $bin === '') {
+                throw new RuntimeException('Thiếu/hỏng part ' . $i);
+            }
+            fwrite($out, $bin);
+        }
+    } finally {
+        fclose($out);
+    }
+
+    try {
+        $extracted = host_extract_zip_to_queue($assembled, $id);
+    } finally {
+        host_rrmdir($chunkRoot);
+    }
+
+    return [
+        'id' => $extracted['id'],
+        'index' => $index,
+        'total' => $total,
+        'received' => $received,
+        'complete' => true,
+        'files' => $extracted['files'],
+    ];
 }
