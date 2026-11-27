@@ -2,23 +2,19 @@
 
 ## Lỗi `Unable to open primary script: /app/index.php (Permission denied)`
 
-**Không phải** API key. PHP-FPM không đọc được file trong `/app`.
+**Không phải** API key. Stack Nixpacks mặc định của Vibe đang build PHP với quyền file sai.
 
-### Kiểm tra Volume (hay gặp nhất)
+### Cách xử lý (đã có trong repo)
 
-Biến `CMS_HOST_STORAGE=/data/cms-queue` **chỉ đúng khi**:
+Repo dùng **`Dockerfile`** (nginx + php-fpm, listen **:3000**, `client_max_body_size 32m`, chmod/chown `/app`).
 
-1. Có **Volume / Ổ đĩa** gắn vào đúng path **`/data/cms-queue`**
-2. **Không** mount volume vào `/app` (sẽ đè mã nguồn → Permission denied / mất `index.php`)
-
-### Redeploy
-
-1. Sửa mount (nếu sai) → Save  
-2. **Redeploy** từ GitHub `main`  
-3. Health `GET /` phải 200; `?action=ping` xem:
+1. **Thư mục lưu trữ riêng** = `/data/cms-queue` (đã có là đúng; **không** thêm `/app/...`)
+2. Env `CMS_HOST_STORAGE=/data/cms-queue`
+3. Bấm **Triển khai lại** — Vibe phải build bằng Dockerfile (không còn Nixpacks PHP cũ)
+4. Health `GET /` → 200; `?action=ping` xem:
    - `features.upload_chunk: true`
-   - `storage_ephemeral: false` (nếu mount OK)
+   - `storage_ephemeral: false` nếu mount OK
 
-### Không cần `client_max_body_size` ngay
+### Không cần lo nginx 1MB nữa
 
-CMS local đã chia ZIP bằng `upload_chunk` (mỗi phần &lt; 900KB).
+Dockerfile đã `client_max_body_size 32m`; CMS local vẫn có `upload_chunk` dự phòng.
