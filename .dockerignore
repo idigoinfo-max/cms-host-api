@@ -1,0 +1,10 @@
+.git
+.gitignore
+config.local.php
+data/queue/**
+data/logs/**
+!data/queue/.gitkeep
+!data/logs/.gitkeep
+DEPLOY-VIBE.md
+README.md
+*.md
