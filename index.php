@@ -18,6 +18,27 @@ declare(strict_types=1);
  * Auth: X-Api-Key | Authorization: Bearer | ?key=
  */
 
+// Health check TRƯỚC mọi require — Vibe probe GET / phải 2xx, không phụ thuộc bootstrap/storage.
+$methodEarly = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+$actionEarly = (string) ($_GET['action'] ?? '');
+$pathEarly = (string) (parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH) ?: '/');
+if (
+    $methodEarly === 'GET'
+    && ($actionEarly === 'health' || $actionEarly === '')
+    && ($pathEarly === '/' || $pathEarly === '/index.php' || $pathEarly === '')
+) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('X-Content-Type-Options: nosniff');
+    http_response_code(200);
+    echo json_encode([
+        'ok' => true,
+        'service' => 'cms-host-api',
+        'health' => true,
+        'time' => gmdate('c'),
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
 require_once __DIR__ . '/bootstrap.php';
 
 header('Content-Type: application/json; charset=utf-8');
@@ -26,16 +47,6 @@ header('X-Content-Type-Options: nosniff');
 $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 $action = (string) ($_GET['action'] ?? $_POST['action'] ?? '');
 $path = (string) (parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH) ?: '/');
-
-// Vibe Host health check: GET / (không có API key) phải trả 2xx.
-if ($method === 'GET' && ($action === 'health' || ($action === '' && ($path === '/' || $path === '/index.php')))) {
-    host_json(200, [
-        'ok' => true,
-        'service' => 'cms-host-api',
-        'health' => true,
-        'time' => host_now_iso(),
-    ]);
-}
 
 try {
     host_ensure_dir(host_queue_root());
