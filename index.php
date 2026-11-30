@@ -86,7 +86,7 @@ try {
                     'cms_host_storage_env' => $envPath !== '' ? $envPath : null,
                     'cms_host_storage_dir_ok' => $envPath !== '' ? $envDirOk : null,
                     'cms_host_storage_writable' => $envPath !== '' ? $envWritable : null,
-                    'features' => ['upload_chunk' => true, 'video_file_url' => true],
+                    'features' => ['upload_chunk' => true, 'video_file_url' => true, 'youtube_channel' => true],
                     'storage_warning' => $ephemeral
                         ? (
                             $envPath === ''
@@ -104,9 +104,12 @@ try {
             case 'queue':
                 $dueOnly = !isset($_GET['due']) || $_GET['due'] === '1' || $_GET['due'] === 'true';
                 $limit = max(1, min(200, (int) ($_GET['limit'] ?? 50)));
-                $items = host_queue_list($dueOnly, $limit);
+                $channel = host_normalize_channel(isset($_GET['channel']) ? (string) $_GET['channel'] : 'facebook');
+                $loaiBai = isset($_GET['loai_bai']) && is_string($_GET['loai_bai']) ? trim($_GET['loai_bai']) : null;
+                $items = host_queue_list($dueOnly, $limit, $channel, $loaiBai);
                 host_json(200, [
                     'ok' => true,
+                    'channel' => $channel,
                     'count' => count($items),
                     'due_only' => $dueOnly,
                     'posts' => $items,
@@ -183,29 +186,113 @@ try {
             host_json(404, ['ok' => false, 'error' => 'Không tìm thấy bài trên host queue.']);
         }
 
+        $rawChannel = (string) ($body['channel'] ?? $_GET['channel'] ?? $_POST['channel'] ?? '');
+        if ($rawChannel === '' && $action === 'mark_da_dang' && empty($body['fb_post_id']) && !empty($body['youtube_video_id'])) {
+            $rawChannel = 'youtube';
+        }
+        $channel = host_normalize_channel($rawChannel !== '' ? $rawChannel : 'facebook');
+        if (!isset($manifest['channels']) || !is_array($manifest['channels'])) {
+            $manifest['channels'] = [];
+        }
+        if (!isset($manifest['channels'][$channel]) || !is_array($manifest['channels'][$channel])) {
+            $manifest['channels'][$channel] = [];
+        }
+
         switch ($action) {
             case 'mark_cho_dang':
-                $manifest['trang_thai'] = 'cho_dang';
-                if (!empty($body['lich_dang']) && is_string($body['lich_dang'])) {
-                    $manifest['lich_dang'] = $body['lich_dang'];
+                if ($channel === 'youtube') {
+                    $manifest['channels']['youtube']['status'] = 'cho_dang';
+                    if (!empty($body['lich_dang']) && is_string($body['lich_dang'])) {
+                        $manifest['channels']['youtube']['lich_dang'] = $body['lich_dang'];
+                    }
+                    unset($manifest['channels']['youtube']['loi_message'], $manifest['channels']['youtube']['loi_at']);
+                } else {
+                    $manifest['trang_thai'] = 'cho_dang';
+                    $manifest['channels']['facebook']['status'] = 'cho_dang';
+                    if (!empty($body['lich_dang']) && is_string($body['lich_dang'])) {
+                        $manifest['lich_dang'] = $body['lich_dang'];
+                    }
+                    unset($manifest['loi_message'], $manifest['loi_at']);
+                    unset($manifest['channels']['facebook']['loi_message'], $manifest['channels']['facebook']['loi_at']);
                 }
-                unset($manifest['loi_message'], $manifest['loi_at']);
                 host_save_manifest($manifest);
-                host_append_log(host_now_iso() . "\tmark_cho_dang\t" . $id);
-                host_json(200, ['ok' => true, 'trang_thai' => 'cho_dang', 'id' => $id]);
+                host_append_log(host_now_iso() . "\tmark_cho_dang\t" . $id . "\tchannel=" . $channel);
+                host_json(200, ['ok' => true, 'channel' => $channel, 'trang_thai' => 'cho_dang', 'id' => $id]);
 
             case 'mark_dang_dang':
-                $manifest['trang_thai'] = 'dang_dang';
-                $manifest['dang_dang_at'] = host_now_iso();
-                unset($manifest['loi_message'], $manifest['loi_at']);
+                if ($channel === 'youtube') {
+                    $manifest['channels']['youtube']['status'] = 'dang_dang';
+                    $manifest['channels']['youtube']['dang_dang_at'] = host_now_iso();
+                    unset($manifest['channels']['youtube']['loi_message'], $manifest['channels']['youtube']['loi_at']);
+                } else {
+                    $manifest['trang_thai'] = 'dang_dang';
+                    $manifest['dang_dang_at'] = host_now_iso();
+                    $manifest['channels']['facebook']['status'] = 'dang_dang';
+                    $manifest['channels']['facebook']['dang_dang_at'] = $manifest['dang_dang_at'];
+                    unset($manifest['loi_message'], $manifest['loi_at']);
+                    unset($manifest['channels']['facebook']['loi_message'], $manifest['channels']['facebook']['loi_at']);
+                }
                 host_save_manifest($manifest);
-                host_append_log(host_now_iso() . "\tmark_dang_dang\t" . $id);
-                host_json(200, ['ok' => true, 'trang_thai' => 'dang_dang', 'id' => $id]);
+                host_append_log(host_now_iso() . "\tmark_dang_dang\t" . $id . "\tchannel=" . $channel);
+                host_json(200, ['ok' => true, 'channel' => $channel, 'trang_thai' => 'dang_dang', 'id' => $id]);
 
             case 'mark_da_dang':
+                if ($channel === 'youtube') {
+                    $ytId = !empty($body['youtube_video_id']) ? trim((string) $body['youtube_video_id']) : '';
+                    if ($ytId === '' || $ytId === 'null') {
+                        $manifest['channels']['youtube']['status'] = 'cho_dang';
+                        $manifest['channels']['youtube']['loi_message'] = 'Từ chối mark_da_dang (youtube) vì thiếu youtube_video_id.';
+                        $manifest['channels']['youtube']['loi_at'] = host_now_iso();
+                        host_save_manifest($manifest);
+                        host_append_log(host_now_iso() . "\tmark_da_dang_rejected\t" . $id . "\tchannel=youtube\tno_youtube_video_id");
+                        host_json(200, [
+                            'ok' => false,
+                            'channel' => 'youtube',
+                            'trang_thai' => 'cho_dang',
+                            'id' => $id,
+                            'deleted_from_host' => false,
+                            'error' => 'Không đánh dấu xong: thiếu youtube_video_id.',
+                        ]);
+                    }
+                    $manifest['youtube_video_id'] = $ytId;
+                    $manifest['channels']['youtube'] = array_merge($manifest['channels']['youtube'], [
+                        'status' => 'da_dang',
+                        'id' => $ytId,
+                        'url' => 'https://youtube.com/shorts/' . $ytId,
+                        'published_at' => host_now_iso(),
+                    ]);
+                    unset($manifest['channels']['youtube']['loi_message'], $manifest['channels']['youtube']['loi_at']);
+                    $canDelete = host_can_cleanup_queue_item($manifest);
+                    if ($canDelete) {
+                        host_rrmdir(host_queue_dir($id));
+                    } else {
+                        host_save_manifest($manifest);
+                    }
+                    host_append_log(
+                        host_now_iso()
+                        . "\tmark_da_dang\t" . $id
+                        . "\tchannel=youtube"
+                        . "\tyoutube_video_id=" . $ytId
+                        . "\tdeleted=" . ($canDelete ? '1' : '0')
+                    );
+                    host_json(200, [
+                        'ok' => true,
+                        'channel' => 'youtube',
+                        'trang_thai' => 'da_dang',
+                        'id' => $id,
+                        'youtube_video_id' => $ytId,
+                        'youtube_url' => 'https://youtube.com/shorts/' . $ytId,
+                        'deleted_from_host' => $canDelete,
+                        'note' => $canDelete
+                            ? 'Đã đăng đủ kênh và xóa data/queue/' . $id . ' trên host.'
+                            : 'Đã lưu youtube_video_id; giữ bundle chờ Facebook đăng.',
+                    ]);
+                }
+
                 $fbPostId = !empty($body['fb_post_id']) ? trim((string) $body['fb_post_id']) : '';
                 if ($fbPostId === '' || $fbPostId === 'null' || $fbPostId === 'timer-auto') {
                     $manifest['trang_thai'] = 'cho_dang';
+                    $manifest['channels']['facebook']['status'] = 'cho_dang';
                     $manifest['loi_message'] = 'Từ chối mark_da_dang vì không có fb_post_id. Giữ bundle để đăng lại.';
                     $manifest['loi_at'] = host_now_iso();
                     unset($manifest['fb_post_id']);
@@ -213,6 +300,7 @@ try {
                     host_append_log(host_now_iso() . "\tmark_da_dang_rejected\t" . $id . "\tno_fb_post_id");
                     host_json(200, [
                         'ok' => false,
+                        'channel' => 'facebook',
                         'trang_thai' => 'cho_dang',
                         'id' => $id,
                         'deleted_from_host' => false,
@@ -222,28 +310,81 @@ try {
                 $fbComments = !empty($body['fb_comment_ids']) && is_array($body['fb_comment_ids'])
                     ? array_values($body['fb_comment_ids'])
                     : null;
+                $manifest['trang_thai'] = 'da_dang';
+                $manifest['fb_post_id'] = $fbPostId;
+                if ($fbComments !== null) {
+                    $manifest['fb_comment_ids'] = $fbComments;
+                }
+                $manifest['channels']['facebook'] = array_merge($manifest['channels']['facebook'], [
+                    'status' => 'da_dang',
+                    'id' => $fbPostId,
+                    'published_at' => host_now_iso(),
+                ]);
+                unset($manifest['loi_message'], $manifest['loi_at']);
+                unset($manifest['channels']['facebook']['loi_message'], $manifest['channels']['facebook']['loi_at']);
+
+                $canDelete = host_can_cleanup_queue_item($manifest);
+                if ($canDelete) {
+                    host_rrmdir(host_queue_dir($id));
+                } else {
+                    host_save_manifest($manifest);
+                }
                 host_append_log(
                     host_now_iso()
                     . "\tmark_da_dang\t" . $id
-                    . "\tfb_post_id=" . ($fbPostId ?? '')
-                    . "\tdeleted=1"
+                    . "\tchannel=facebook"
+                    . "\tfb_post_id=" . $fbPostId
+                    . "\tdeleted=" . ($canDelete ? '1' : '0')
                 );
-                // Host cleanup: xóa bundle sau khi đăng xong (local CMS vẫn giữ bài).
-                host_rrmdir(host_queue_dir($id));
                 host_json(200, [
                     'ok' => true,
+                    'channel' => 'facebook',
                     'trang_thai' => 'da_dang',
                     'id' => $id,
                     'fb_post_id' => $fbPostId,
                     'fb_comment_ids' => $fbComments,
-                    'deleted_from_host' => true,
-                    'note' => 'Đã xóa data/queue/' . $id . ' trên host. CMS local vẫn giữ bài (đồng bộ trạng thái riêng).',
+                    'deleted_from_host' => $canDelete,
+                    'note' => $canDelete
+                        ? 'Đã xóa data/queue/' . $id . ' trên host. CMS local vẫn giữ bài (đồng bộ trạng thái riêng).'
+                        : 'Đã đăng Facebook; giữ bundle chờ YouTube Shorts đăng.',
                 ]);
 
             case 'mark_loi':
+                $errMsg = (string) ($body['message'] ?? $body['error'] ?? 'Lỗi không xác định');
+                $nowIso = host_now_iso();
+                if ($channel === 'youtube') {
+                    $manifest['channels']['youtube']['status'] = 'loi';
+                    $manifest['channels']['youtube']['loi_message'] = $errMsg;
+                    $manifest['channels']['youtube']['loi_at'] = $nowIso;
+                    if (!empty($body['youtube_video_id']) && is_string($body['youtube_video_id'])) {
+                        $manifest['youtube_video_id'] = (string) $body['youtube_video_id'];
+                    }
+                    host_save_manifest($manifest);
+                    host_append_log(
+                        $nowIso
+                        . "\tmark_loi\t" . $id
+                        . "\tchannel=youtube\t" . $errMsg
+                    );
+                    host_json(200, [
+                        'ok' => true,
+                        'channel' => 'youtube',
+                        'trang_thai' => 'loi',
+                        'id' => $id,
+                        'loi_message' => $errMsg,
+                        'note' => 'Bundle giữ trên host (youtube=loi, không ảnh hưởng Facebook).',
+                    ]);
+                }
+
+                // Bảo toàn hàng YouTube cho bài video nếu FB gặp lỗi
+                if (host_is_video_manifest($manifest) && empty($manifest['channels']['youtube']['status']) && empty($manifest['youtube_video_id'])) {
+                    $manifest['channels']['youtube']['status'] = 'cho_dang';
+                }
                 $manifest['trang_thai'] = 'loi';
-                $manifest['loi_message'] = (string) ($body['message'] ?? $body['error'] ?? 'Lỗi không xác định');
-                $manifest['loi_at'] = host_now_iso();
+                $manifest['loi_message'] = $errMsg;
+                $manifest['loi_at'] = $nowIso;
+                $manifest['channels']['facebook']['status'] = 'loi';
+                $manifest['channels']['facebook']['loi_message'] = $errMsg;
+                $manifest['channels']['facebook']['loi_at'] = $nowIso;
                 if (!empty($body['fb_post_id']) && is_string($body['fb_post_id'])) {
                     $manifest['fb_post_id'] = (string) $body['fb_post_id'];
                 }
@@ -252,13 +393,14 @@ try {
                 }
                 host_save_manifest($manifest);
                 host_append_log(
-                    host_now_iso()
+                    $nowIso
                     . "\tmark_loi\t" . $id
-                    . "\t" . $manifest['loi_message']
+                    . "\tchannel=facebook\t" . $manifest['loi_message']
                     . "\tfb_post_id=" . (string) ($manifest['fb_post_id'] ?? '')
                 );
                 host_json(200, [
                     'ok' => true,
+                    'channel' => 'facebook',
                     'trang_thai' => 'loi',
                     'id' => $id,
                     'loi_message' => $manifest['loi_message'],

@@ -515,6 +515,8 @@ function host_build_publish_bundle(array $manifest): array
 
     return [
         'id' => $id,
+        'id_de_bai' => (string) ($manifest['id_de_bai'] ?? ''),
+        'loai_bai' => (string) ($manifest['loai_bai'] ?? ''),
         'tieu_de' => (string) ($manifest['tieu_de'] ?? ''),
         'trang_thai' => (string) ($manifest['trang_thai'] ?? ''),
         'lich_dang' => $manifest['lich_dang'] ?? null,
@@ -525,15 +527,90 @@ function host_build_publish_bundle(array $manifest): array
             'queue_dir' => 'data/queue/' . $id,
         ],
         'fb_post_id' => $manifest['fb_post_id'] ?? null,
-        'hint' => 'Ưu tiên media.png_url. URL media dùng token (Facebook fetch được, không cần X-Api-Key).',
+        'youtube_video_id' => $manifest['youtube_video_id'] ?? null,
+        'channels' => is_array($manifest['channels'] ?? null) ? $manifest['channels'] : null,
+        'hint' => 'Ưu tiên media.png_url (ảnh) hoặc media.file_url (video). URL media dùng token (không cần X-Api-Key).',
     ];
+}
+
+function host_normalize_channel(?string $channel): string
+{
+    $c = strtolower(trim((string) $channel));
+    return $c === 'youtube' ? 'youtube' : 'facebook';
+}
+
+/**
+ * @param array<string,mixed> $manifest
+ */
+function host_is_video_manifest(array $manifest): bool
+{
+    if (strtolower((string) ($manifest['loai_bai'] ?? '')) === 'video') {
+        return true;
+    }
+    $media = $manifest['post']['media'] ?? null;
+    return is_array($media) && strtolower((string) ($media['type'] ?? '')) === 'video';
+}
+
+/**
+ * Trạng thái thực tế của bài trên từng kênh:
+ * cho_dang | dang_dang | da_dang | loi | skipped | nhap
+ *
+ * @param array<string,mixed> $manifest
+ */
+function host_channel_status(array $manifest, string $channel): string
+{
+    $channel = host_normalize_channel($channel);
+    $chData = is_array($manifest['channels'][$channel] ?? null) ? $manifest['channels'][$channel] : [];
+    if (isset($chData['enabled']) && $chData['enabled'] === false) {
+        return 'skipped';
+    }
+    if (!empty($chData['status']) && is_string($chData['status'])) {
+        return strtolower(trim($chData['status']));
+    }
+    $top = strtolower(trim((string) ($manifest['trang_thai'] ?? '')));
+    if ($channel === 'facebook') {
+        if (!empty($manifest['fb_post_id']) && $top === 'da_dang') {
+            return 'da_dang';
+        }
+        return $top !== '' ? $top : 'nhap';
+    }
+    if (!host_is_video_manifest($manifest)) {
+        return 'skipped';
+    }
+    if (!empty($manifest['youtube_video_id'])) {
+        return 'da_dang';
+    }
+    if (in_array($top, ['da_duyet', 'cho_dang', 'dang_dang', 'da_dang'], true)) {
+        return 'cho_dang';
+    }
+    return $top !== '' ? $top : 'nhap';
+}
+
+/**
+ * @param array<string,mixed> $manifest
+ */
+function host_channel_is_done(array $manifest, string $channel): bool
+{
+    return in_array(host_channel_status($manifest, $channel), ['da_dang', 'skipped'], true);
+}
+
+/**
+ * Chỉ xóa bundle khỏi host khi mọi kênh áp dụng cho bài đã xong (hoặc skipped).
+ *
+ * @param array<string,mixed> $manifest
+ */
+function host_can_cleanup_queue_item(array $manifest): bool
+{
+    return host_channel_is_done($manifest, 'facebook')
+        && host_channel_is_done($manifest, 'youtube');
 }
 
 /**
  * @return list<array<string,mixed>>
  */
-function host_queue_list(bool $dueOnly, int $limit): array
+function host_queue_list(bool $dueOnly, int $limit, string $channel = 'facebook', ?string $loaiBai = null): array
 {
+    $channel = host_normalize_channel($channel);
     $root = host_queue_root();
     if (!is_dir($root)) {
         return [];
@@ -552,11 +629,18 @@ function host_queue_list(bool $dueOnly, int $limit): array
         if ($manifest === null) {
             continue;
         }
-        $st = (string) ($manifest['trang_thai'] ?? '');
-        if (!in_array($st, ['da_duyet', 'cho_dang'], true)) {
+        if ($channel === 'youtube' && !host_is_video_manifest($manifest)) {
             continue;
         }
-        $lich = $manifest['lich_dang'] ?? null;
+        if ($loaiBai !== null && $loaiBai !== '' && strtolower((string) ($manifest['loai_bai'] ?? '')) !== strtolower($loaiBai)) {
+            continue;
+        }
+        $chSt = host_channel_status($manifest, $channel);
+        if (!in_array($chSt, ['da_duyet', 'cho_dang'], true)) {
+            continue;
+        }
+        $chLich = $manifest['channels'][$channel]['lich_dang'] ?? null;
+        $lich = (is_string($chLich) && $chLich !== '') ? $chLich : ($manifest['lich_dang'] ?? null);
         if ($lich === null || $lich === '') {
             continue;
         }
@@ -572,11 +656,15 @@ function host_queue_list(bool $dueOnly, int $limit): array
         }
         $out[] = [
             'id' => (string) ($manifest['id'] ?? $name),
+            'id_de_bai' => (string) ($manifest['id_de_bai'] ?? ''),
             'tieu_de' => (string) ($manifest['tieu_de'] ?? ''),
-            'trang_thai' => $st,
+            'trang_thai' => $chSt,
+            'channel' => $channel,
             'lich_dang' => $lich,
             'uu_tien' => (int) ($manifest['uu_tien'] ?? 0),
             'loai_bai' => (string) ($manifest['loai_bai'] ?? ''),
+            'fb_post_id' => $manifest['fb_post_id'] ?? null,
+            'youtube_video_id' => $manifest['youtube_video_id'] ?? null,
         ];
         // Không break sớm theo scandir — phải sort uu_tien/lich_dang rồi mới cắt limit
     }
